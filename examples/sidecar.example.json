@@ -1,0 +1,26 @@
+{
+  "builtin": "schedule",
+  "args": [
+    "CRON_TZ=Asia/Shanghai 0 10 * * *",
+    "/ABSOLUTE/PATH/TO/HOME/.gemini/config/plugins/plugin-auto-updater/scripts/gate_app_update.sh",
+    "agentapi",
+    "new-conversation",
+    "--model=flash",
+    "--",
+    "Antigravity just updated. Follow the plugin-auto-updater skill to run check_plugin_updates.py, evaluate update value for every enabled plugin, safely apply valuable updates with apply_plugin_update.py, run apply_plugin_update.py --record-app-version, save a dated report to ~/.gemini/antigravity/scratch/plugin-auto-updater/reports/update-YYYY-MM-DD.md, and summarize the results."
+  ],
+  "restart_policy": "always",
+  "display_name": "Post-Update Plugin Auto Updater",
+  "description": "Checks daily at 10:00 via a zero-token pre-gate whether Antigravity updated; exits silently when unchanged and automatically audits, evaluates, and safely updates valuable plugins after an app upgrade.",
+  "agent_permissions": {
+    "workspace_uris": [
+      "file:///ABSOLUTE/PATH/TO/HOME/.gemini/antigravity/scratch/plugin-auto-updater"
+    ],
+    "access_grants": [
+      "command(python3 /ABSOLUTE/PATH/TO/HOME/.gemini/config/plugins/plugin-auto-updater/scripts/check_plugin_updates.py)",
+      "command(python3 /ABSOLUTE/PATH/TO/HOME/.gemini/config/plugins/plugin-auto-updater/scripts/apply_plugin_update.py)",
+      "read_file(/ABSOLUTE/PATH/TO/HOME/.gemini/config/plugins/plugin-auto-updater)",
+      "write_file(/ABSOLUTE/PATH/TO/HOME/.gemini/antigravity/scratch/plugin-auto-updater/reports)"
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "plugins": {
+    "example-nested-plugin": {
+      "repo": "owner/repo",
+      "layout": "nested_plugin",
+      "subdir": "plugins/example",
+      "use_latest_release": true
+    },
+    "example-self-managed-plugin": {
+      "repo": "owner/self-updating-plugin",
+      "layout": "self_managed"
+    }
+  },
+  "standalone_git_repos": [
+    {
+      "name": "my-tool",
+      "path": "~/projects/my-tool",
+      "repo": "owner/my-tool",
+      "branch": "main"
+    }
+  ]
+}

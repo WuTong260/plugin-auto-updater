@@ -1,0 +1,17 @@
+{
+  "name": "plugin-auto-updater",
+  "displayName": "Plugin Auto Updater",
+  "description": "Detects Antigravity desktop app updates via a zero-token pre-gate, audits all enabled local plugins against upstream GitHub releases and commits, evaluates real update value (skipping README/SEO noise and disabled plugins), runs static security red-line scans and automatic backups, and autonomously applies valuable updates.",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "WuTong260",
+    "url": "https://github.com/WuTong260"
+  },
+  "repository": "https://github.com/WuTong260/plugin-auto-updater",
+  "suggestedPrompts": [
+    "Check all my enabled local plugins for upstream updates and report which ones are worth updating",
+    "Audit my installed plugins after an Antigravity update, evaluate real update value, and safely apply valuable updates",
+    "Show which plugins have security red-lines, backups, or were skipped as low-value docs-only changes"
+  ]
+}
