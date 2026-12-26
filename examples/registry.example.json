@@ -2,6 +2,7 @@
   "plugins": {
     "example-nested-plugin": {
       "repo": "owner/repo",
+      "branch": "main",
       "layout": "nested_plugin",
       "subdir": "plugins/example",
       "use_latest_release": true

@@ -12,14 +12,14 @@ description: >-
 
 Keep locally installed Antigravity plugins healthy and compatible after Antigravity updates, without blindly overwriting plugins on docs-only noise or unsafe scripts.
 
-Scripts live at `~/.gemini/config/plugins/plugin-auto-updater/scripts/`. State, optional layout overrides (`registry.json`), backups, and dated reports live under `~/.gemini/antigravity/scratch/plugin-auto-updater/`.
+Helper scripts live right next to this file in `scripts/` (i.e. `~/.gemini/config/plugins/plugin-auto-updater/skills/plugin-auto-updater/scripts/` when installed as a plugin, or `<skill-dir>/scripts/` when installed via `npx skills add`). State, optional layout overrides (`registry.json`), backups, and dated reports live under `~/.gemini/antigravity/scratch/plugin-auto-updater/`.
 
 ## Workflow
 
 ### 1. Audit App version & all upstream plugin changes (read-only)
 
 ```bash
-python3 ~/.gemini/config/plugins/plugin-auto-updater/scripts/check_plugin_updates.py
+python3 ~/.gemini/config/plugins/plugin-auto-updater/skills/plugin-auto-updater/scripts/check_plugin_updates.py
 ```
 
 - Inspect `appVersion`, `lastRecordedAppVersion`, `appReleaseHighlights`, `plugins`, `skippedDisabled`, and `standaloneRepos`.
@@ -47,20 +47,20 @@ For each plugin judged **UPDATE**:
 - Choose `--ref`: use `latestRelease.tag` when a newer semantic release tag exists, otherwise `HEAD`; pass `--version` when known.
 - Run:
   ```bash
-  python3 ~/.gemini/config/plugins/plugin-auto-updater/scripts/apply_plugin_update.py --plugin "<dir>" --ref "<ref>" --version "<ver>"
+  python3 ~/.gemini/config/plugins/plugin-auto-updater/skills/plugin-auto-updater/scripts/apply_plugin_update.py --plugin "<dir>" --ref "<ref>" --version "<ver>"
   ```
-- For standalone git repos configured in `registry.json`:
+- For standalone git repos configured in `registry.json` (fetches & scans changed files before fast-forwarding):
   ```bash
-  python3 ~/.gemini/config/plugins/plugin-auto-updater/scripts/apply_plugin_update.py --git-repo "<name>"
+  python3 ~/.gemini/config/plugins/plugin-auto-updater/skills/plugin-auto-updater/scripts/apply_plugin_update.py --git-repo "<name>"
   ```
-- **Security circuit breaker**: If `apply_plugin_update.py` returns `blockedBySecurityScan` (e.g. `curl|sh`, `base64 -d | sh`, remote PowerShell `iex`, shortlink exec), **never bypass or force-update** — report the exact finding for human review.
-- **Backups**: Before overwriting, `apply_plugin_update.py` saves a timestamped `.tar.gz` backup under `~/.gemini/antigravity/scratch/plugin-auto-updater/backups/` (retaining the latest 2 backups per plugin) and verifies reload via `GetAllPlugins`.
+- **Security circuit breaker**: `apply_plugin_update.py` scans executable scripts, `hooks.json`/`mcp_config.json`, and `SKILL.md`/`agents/*.md`/`rules/*.md` for hard red-lines (`curl|sh`, `base64 -d | sh`, remote PowerShell `iex`, shortlink exec, prompt-injection overrides, and covert exfiltration). If it returns `blockedBySecurityScan`, **never bypass or force-update** — report the exact finding for human review. Also surface any advisory `securityWarnings` in the audit report.
+- **Backups & atomic swap**: Before overwriting, `apply_plugin_update.py` saves a timestamped `.tar.gz` backup under `~/.gemini/antigravity/scratch/plugin-auto-updater/backups/` (retaining the latest 2 backups per plugin), swaps directories atomically with automatic rollback on failure, and verifies reload via `GetAllPlugins`.
 
 ### 4. Record current App version & write audit report
 
 - Record the current Antigravity version so the daily pre-gate closes until the next update:
   ```bash
-  python3 ~/.gemini/config/plugins/plugin-auto-updater/scripts/apply_plugin_update.py --record-app-version
+  python3 ~/.gemini/config/plugins/plugin-auto-updater/skills/plugin-auto-updater/scripts/apply_plugin_update.py --record-app-version
   ```
 - Save a dated report to:
   `~/.gemini/antigravity/scratch/plugin-auto-updater/reports/update-YYYY-MM-DD.md`
@@ -68,7 +68,7 @@ For each plugin judged **UPDATE**:
   1. Current Antigravity version (and highlights if newly updated)
   2. **Updated plugins** (old → new version, why it was worth updating, backup path, `GetAllPlugins` verification)
   3. **Skipped plugins** (with reason: docs-only / disabled / marketplace-managed / self-managed)
-  4. **Security blocks or errors** (if any)
+  4. **Security blocks, advisories, or errors** (if any)
 
 ## Guardrails
 

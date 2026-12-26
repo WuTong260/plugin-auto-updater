@@ -5,6 +5,8 @@ Auto-discovers upstream GitHub repositories from each installed plugin's plugin.
 `repository` field, and optionally merges custom layout overrides or standalone git repos
 from ~/.gemini/antigravity/scratch/plugin-auto-updater/registry.json.
 """
+from __future__ import annotations
+
 import argparse
 import concurrent.futures
 import datetime as dt
@@ -12,10 +14,12 @@ import html
 import json
 import os
 import platform
+import plistlib
 import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -30,20 +34,44 @@ STATE_PATH = os.path.join(DATA_DIR, "state.json")
 NS = {"a": "http://www.w3.org/2005/Atom"}
 
 
+def path_basename(path: str) -> str:
+    """Extract the final directory/file segment across both POSIX and Windows paths."""
+    cleaned = (path or "").rstrip("/\\")
+    if not cleaned:
+        return ""
+    return re.split(r"[/\\]", cleaned)[-1]
+
+
+def parse_github_slug(repo: object) -> str:
+    """Extract `owner/repo` from a GitHub URL or manifest dict, preserving dots in repo names."""
+    if isinstance(repo, dict):
+        repo = repo.get("url") or ""
+    raw = str(repo or "").strip()
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/#?\s]+)", raw, re.I)
+    if not m:
+        return ""
+    slug = m.group(1).rstrip("/")
+    return re.sub(r"\.git$", "", slug, flags=re.I)
+
+
 def clean_html(s: str, limit: int = 900) -> str:
     s = re.sub(r"<li[^>]*>", "\n- ", s)
     s = re.sub(r"<(p|br|h[1-6]|div)[^>]*>", "\n", s)
     s = re.sub(r"<[^>]+>", "", s)
-    lines = [re.sub(r"\s+", " ", l).strip() for l in html.unescape(s).splitlines()]
-    return "\n".join(l for l in lines if l)[:limit]
+    lines = [re.sub(r"\s+", " ", line).strip() for line in html.unescape(s).splitlines()]
+    return "\n".join(line for line in lines if line)[:limit]
 
 
 def fetch_text(url: str, timeout: int = 12) -> str:
     for attempt in range(3):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "plugin-auto-updater/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "plugin-auto-updater/1.1"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 404 or attempt == 2:
+                raise
+            time.sleep(0.5 * (attempt + 1))
         except Exception:
             if attempt == 2:
                 raise
@@ -70,19 +98,37 @@ def parse_atom(url: str, limit: int = 3, with_notes: bool = False) -> list[dict]
     return out
 
 
+def parse_skill_path_atom(repo: str, skill_path: str, branch: str | None = None) -> list[dict]:
+    """Fetch commits for a subpath; tries configured branch or falls back from main -> master on 404."""
+    branches = [branch] if branch else ["main", "master"]
+    last_err: Exception | None = None
+    for br in branches:
+        try:
+            return parse_atom(f"https://github.com/{repo}/commits/{br}/{skill_path}.atom", 2)
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if e.code != 404:
+                raise
+        except Exception as e:
+            last_err = e
+            raise
+    if last_err is not None:
+        raise last_err
+    return []
+
+
 def get_app_version() -> str:
     if platform.system() == "Darwin":
         plist = "/Applications/Antigravity.app/Contents/Info.plist"
         if os.path.isfile(plist):
             try:
-                return subprocess.check_output(
-                    ["defaults", "read", plist, "CFBundleShortVersionString"],
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                ).strip()
+                with open(plist, "rb") as f:
+                    data = plistlib.load(f)
+                ver = str(data.get("CFBundleShortVersionString") or "").strip()
+                if ver:
+                    return ver
             except Exception:
                 pass
-    # Fallback: try `agy --version` on Linux/Windows/CLI hosts
     try:
         out = subprocess.check_output(["agy", "--version"], text=True, stderr=subprocess.DEVNULL).strip()
         m = re.search(r"\d+\.\d+\.\d+", out)
@@ -96,7 +142,8 @@ def get_app_version() -> str:
 def load_json(path: str) -> dict:
     if os.path.isfile(path):
         try:
-            return json.load(open(path, encoding="utf-8"))
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
         except Exception:
             pass
     return {}
@@ -119,12 +166,9 @@ def extract_repo_from_manifest(plugin_dir: str) -> str:
     if not os.path.isfile(pj):
         return ""
     try:
-        info = json.load(open(pj, encoding="utf-8"))
-        repo = info.get("repository") or ""
-        if isinstance(repo, dict):
-            repo = repo.get("url") or ""
-        m = re.search(r"github\.com/([^/]+/[^/.]+)", str(repo), re.I)
-        return m.group(1) if m else ""
+        with open(pj, encoding="utf-8") as f:
+            info = json.load(f)
+        return parse_github_slug(info.get("repository"))
     except Exception:
         return ""
 
@@ -175,6 +219,7 @@ def check_one_plugin(item: dict) -> dict:
         out["status"] = "no_upstream_repo"
         return out
     out["repo"] = repo
+    branch = reg.get("branch")
     try:
         rels = parse_atom(f"https://github.com/{repo}/releases.atom", 2, with_notes=True)
         coms = parse_atom(f"https://github.com/{repo}/commits.atom", 4)
@@ -185,7 +230,7 @@ def check_one_plugin(item: dict) -> dict:
             sp_info = {}
             for sp in skill_paths[:8]:
                 try:
-                    sp_info[sp] = parse_atom(f"https://github.com/{repo}/commits/main/{sp}.atom", 2)
+                    sp_info[sp] = parse_skill_path_atom(repo, sp, branch=branch)
                 except Exception as e:
                     sp_info[sp] = [{"error": str(e)}]
             out["skillPathCommits"] = sp_info
@@ -243,7 +288,7 @@ def main() -> int:
         if p.get("isBuiltin"):
             continue
         path = p.get("path") or ""
-        d = path.rstrip("/\\").split("/")[-1] if path else p.get("name", "")
+        d = path_basename(path) if path else (p.get("name") or "")
         disabled = bool(p.get("disabled"))
         if disabled and not args.include_disabled:
             skipped_disabled.append({"dir": d, "version": p.get("version")})

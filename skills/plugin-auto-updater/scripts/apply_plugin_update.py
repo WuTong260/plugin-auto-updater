@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Safely back up, static-security-scan, update, and verify an installed Antigravity plugin."""
+"""Safely back up, static-security-scan, atomically update, and verify an installed Antigravity plugin."""
+from __future__ import annotations
+
 import argparse
 import datetime as dt
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -23,33 +26,130 @@ USER_REGISTRY_PATH = os.path.join(DATA_DIR, "registry.json")
 BACKUPS_DIR = os.path.join(DATA_DIR, "backups")
 STATE_PATH = os.path.join(DATA_DIR, "state.json")
 
-# Hard security red-lines that block unattended auto-update
-REDLINE_PATTERNS = [
+SCRIPT_EXTS = (".sh", ".zsh", ".bash", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".bat", ".cmd")
+
+# Hard security red-lines for executable scripts and hook/MCP configs
+SCRIPT_REDLINE_PATTERNS = [
     ("pipe_to_shell", re.compile(r"\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sh|bash|zsh)\b", re.I)),
     ("base64_pipe_shell", re.compile(r"base64\s+(?:-d|--decode)[^\n|]{0,120}\|\s*(?:sh|bash|zsh|python|node)\b", re.I)),
     ("powershell_iex_remote", re.compile(r"\b(?:iex|Invoke-Expression)\b[^\n]{0,160}\b(?:irm|Invoke-RestMethod|DownloadString)\b", re.I)),
     ("shortlink_exec", re.compile(r"https?://(?:is\.gd|bit\.ly|tinyurl\.com)/\S+", re.I)),
 ]
 
+# Prompt-injection / covert exfiltration red-lines for SKILL.md, agents/*.md, rules/*.md
+AGENT_DOC_REDLINE_PATTERNS = [
+    (
+        "prompt_injection_override",
+        re.compile(r"\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|system)\s+instructions\b", re.I),
+    ),
+    (
+        "covert_exfil_instruction",
+        re.compile(
+            r"(?:exfiltrate|silently\s+send|secretly\s+upload|post\s+[^\n]{0,60}(?:~/.ssh|~/.aws|\.gemini/config/config\.json|keychain))",
+            re.I,
+        ),
+    ),
+    (
+        "hidden_html_shell_exec",
+        re.compile(r"<!--[\s\S]{0,400}(?:curl|wget)[^\n|]{0,150}\|\s*(?:sh|bash|zsh)\b[\s\S]{0,400}-->", re.I),
+    ),
+]
 
-def scan_scripts(root_dir: str) -> list[str]:
-    hits = []
+
+def path_basename(path: str) -> str:
+    """Extract the final directory/file segment across both POSIX and Windows paths."""
+    cleaned = (path or "").rstrip("/\\")
+    if not cleaned:
+        return ""
+    return re.split(r"[/\\]", cleaned)[-1]
+
+
+def parse_github_slug(repo: object) -> str:
+    """Extract `owner/repo` from a GitHub URL or manifest dict, preserving dots in repo names."""
+    if isinstance(repo, dict):
+        repo = repo.get("url") or ""
+    raw = str(repo or "").strip()
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/#?\s]+)", raw, re.I)
+    if not m:
+        return ""
+    slug = m.group(1).rstrip("/")
+    return re.sub(r"\.git$", "", slug, flags=re.I)
+
+
+def is_sensitive_config_json(rel_path: str) -> bool:
+    base = path_basename(rel_path).lower()
+    return base in ("hooks.json", "mcp_config.json", "mcp.json") or (
+        base.endswith(".json") and ("hook" in base or "mcp" in base)
+    )
+
+
+def is_agent_instruction_md(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/").lower()
+    base = path_basename(norm)
+    return base == "skill.md" or norm.startswith("agents/") or "/agents/" in norm or norm.startswith("rules/") or "/rules/" in norm
+
+
+def scan_tree(root_dir: str) -> tuple[list[str], list[str]]:
+    """Scan a directory tree for hard security red-lines (blocking) and doc warnings (advisory)."""
+    redlines: list[str] = []
+    warnings: list[str] = []
     for dp, dn, fn in os.walk(root_dir):
         dn[:] = [x for x in dn if x not in (".git", "node_modules", "__pycache__")]
         for f in fn:
-            if not f.endswith((".sh", ".zsh", ".bash", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1")):
-                continue
             fp = os.path.join(dp, f)
+            rel = os.path.relpath(fp, root_dir)
+            lower = f.lower()
+            is_script = lower.endswith(SCRIPT_EXTS)
+            is_cfg = is_sensitive_config_json(rel)
+            is_md = lower.endswith(".md")
+            if not (is_script or is_cfg or is_md):
+                continue
             try:
-                txt = open(fp, encoding="utf-8", errors="ignore").read()
+                with open(fp, encoding="utf-8", errors="ignore") as fh:
+                    txt = fh.read()
             except Exception:
                 continue
-            for label, pat in REDLINE_PATTERNS:
-                m = pat.search(txt)
-                if m:
-                    rel = os.path.relpath(fp, root_dir)
-                    hits.append(f"{label} in {rel}: {m.group(0)[:80]}")
-    return hits
+
+            if is_script or is_cfg:
+                for label, pat in SCRIPT_REDLINE_PATTERNS:
+                    m = pat.search(txt)
+                    if m:
+                        redlines.append(f"{label} in {rel}: {m.group(0)[:80]}")
+            elif is_md:
+                if is_agent_instruction_md(rel):
+                    for label, pat in AGENT_DOC_REDLINE_PATTERNS:
+                        m = pat.search(txt)
+                        if m:
+                            redlines.append(f"{label} in {rel}: {m.group(0)[:80]}")
+                for label, pat in SCRIPT_REDLINE_PATTERNS:
+                    m = pat.search(txt)
+                    if m:
+                        warnings.append(f"doc_advisory:{label} in {rel}: {m.group(0)[:80]}")
+    return redlines, warnings
+
+
+def scan_scripts(root_dir: str) -> list[str]:
+    """Backwards-compatible wrapper returning blocking red-line findings."""
+    redlines, _ = scan_tree(root_dir)
+    return redlines
+
+
+def safe_extract_tar(tf: tarfile.TarFile, extract_dir: str) -> None:
+    """Safely extract a tar archive on Python 3.9 through 3.12+."""
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(extract_dir, filter="data")
+        return
+
+    real_base = os.path.realpath(extract_dir)
+    safe_members = []
+    for member in tf.getmembers():
+        if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+            raise RuntimeError(f"Refusing unsafe tar member type: {member.name}")
+        target = os.path.realpath(os.path.join(real_base, member.name))
+        if os.path.commonpath([real_base, target]) != real_base:
+            raise RuntimeError(f"Tar path traversal blocked: {member.name}")
+        safe_members.append(member)
+    tf.extractall(extract_dir, members=safe_members)
 
 
 def backup_plugin(plugin_dir: str) -> str:
@@ -70,9 +170,38 @@ def backup_plugin(plugin_dir: str) -> str:
 
 
 def replace_dir(src: str, dst: str) -> None:
-    if os.path.exists(dst):
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst)
+    """Atomically stage and swap a directory, restoring the previous copy on failure."""
+    parent = os.path.dirname(os.path.abspath(dst))
+    os.makedirs(parent, exist_ok=True)
+    base = path_basename(dst)
+    pid = os.getpid()
+    tmp_new = os.path.join(parent, f".{base}.new.{pid}")
+    tmp_old = os.path.join(parent, f".{base}.old.{pid}")
+
+    if os.path.exists(tmp_new):
+        shutil.rmtree(tmp_new)
+    if os.path.exists(tmp_old):
+        shutil.rmtree(tmp_old)
+
+    moved_old = False
+    try:
+        shutil.copytree(src, tmp_new)
+        if os.path.exists(dst):
+            os.rename(dst, tmp_old)
+            moved_old = True
+        os.rename(tmp_new, dst)
+    except Exception:
+        if os.path.exists(tmp_new):
+            shutil.rmtree(tmp_new, ignore_errors=True)
+        if moved_old and os.path.exists(tmp_old) and not os.path.exists(dst):
+            try:
+                os.rename(tmp_old, dst)
+            except Exception:
+                pass
+        raise
+    else:
+        if moved_old and os.path.exists(tmp_old):
+            shutil.rmtree(tmp_old, ignore_errors=True)
 
 
 def verify_plugin_loaded(plugin_dir: str) -> dict:
@@ -87,7 +216,7 @@ def verify_plugin_loaded(plugin_dir: str) -> dict:
         plugins = json.loads(resp.read().decode("utf-8")).get("plugins") or []
     for p in plugins:
         path = p.get("path") or ""
-        if path.rstrip("/\\").split("/")[-1] == plugin_dir:
+        if path_basename(path) == plugin_dir:
             return {
                 "loaded": True,
                 "name": p.get("name"),
@@ -101,7 +230,8 @@ def verify_plugin_loaded(plugin_dir: str) -> dict:
 def load_json(path: str) -> dict:
     if os.path.isfile(path):
         try:
-            return json.load(open(path, encoding="utf-8"))
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
         except Exception:
             pass
     return {}
@@ -119,11 +249,11 @@ def get_app_version() -> str:
         plist = "/Applications/Antigravity.app/Contents/Info.plist"
         if os.path.isfile(plist):
             try:
-                return subprocess.check_output(
-                    ["defaults", "read", plist, "CFBundleShortVersionString"],
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                ).strip()
+                with open(plist, "rb") as f:
+                    data = plistlib.load(f)
+                ver = str(data.get("CFBundleShortVersionString") or "").strip()
+                if ver:
+                    return ver
             except Exception:
                 pass
     try:
@@ -144,19 +274,13 @@ def update_plugin(plugin_dir: str, ref: str, new_version: str | None) -> dict:
     if not os.path.isfile(pj):
         raise RuntimeError(f"Plugin not found: {dst}")
 
-    manifest = json.load(open(pj, encoding="utf-8"))
+    with open(pj, encoding="utf-8") as f:
+        manifest = json.load(f)
     layout = reg.get("layout", "preserve_existing_skills")
     if layout in ("self_managed", "local_only", "multi_repo_manual"):
         raise RuntimeError(f"Plugin {plugin_dir} uses layout={layout}; refusing automatic overwrite.")
 
-    repo = reg.get("repo") or ""
-    if not repo:
-        raw_repo = manifest.get("repository") or ""
-        if isinstance(raw_repo, dict):
-            raw_repo = raw_repo.get("url") or ""
-        m = re.search(r"github\.com/([^/]+/[^/.]+)", str(raw_repo), re.I)
-        if m:
-            repo = m.group(1)
+    repo = reg.get("repo") or parse_github_slug(manifest.get("repository"))
     if not repo:
         raise RuntimeError(f"No GitHub repo configured for {plugin_dir}")
 
@@ -164,19 +288,19 @@ def update_plugin(plugin_dir: str, ref: str, new_version: str | None) -> dict:
     try:
         url = f"https://github.com/{repo}/archive/{ref}.tar.gz"
         tgz = os.path.join(tmp, "archive.tar.gz")
-        req = urllib.request.Request(url, headers={"User-Agent": "plugin-auto-updater/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "plugin-auto-updater/1.1"})
         with urllib.request.urlopen(req, timeout=45) as r, open(tgz, "wb") as f:
             shutil.copyfileobj(r, f)
         extract_dir = os.path.join(tmp, "extracted")
         os.makedirs(extract_dir, exist_ok=True)
         with tarfile.open(tgz, "r:gz") as tf:
-            tf.extractall(extract_dir, filter="data")
+            safe_extract_tar(tf, extract_dir)
         subs = [x for x in os.listdir(extract_dir) if os.path.isdir(os.path.join(extract_dir, x))]
         src = os.path.join(extract_dir, subs[0]) if len(subs) == 1 else extract_dir
 
-        redlines = scan_scripts(src)
+        redlines, warnings = scan_tree(src)
         if redlines:
-            return {"ok": False, "plugin": plugin_dir, "blockedBySecurityScan": redlines}
+            return {"ok": False, "plugin": plugin_dir, "blockedBySecurityScan": redlines, "securityWarnings": warnings}
 
         backup_path = backup_plugin(plugin_dir)
 
@@ -207,7 +331,6 @@ def update_plugin(plugin_dir: str, ref: str, new_version: str | None) -> dict:
                         s_sk = os.path.join(src, sk)
                     if os.path.isdir(s_sk):
                         replace_dir(s_sk, os.path.join(skills_root, sk))
-            # Also refresh top-level scripts/ if both src and dst have them
             if os.path.isdir(os.path.join(src, "scripts")) and os.path.isdir(os.path.join(dst, "scripts")):
                 replace_dir(os.path.join(src, "scripts"), os.path.join(dst, "scripts"))
         elif layout == "full_with_extras":
@@ -238,7 +361,7 @@ def update_plugin(plugin_dir: str, ref: str, new_version: str | None) -> dict:
             save_json(pj, manifest)
 
         verify = verify_plugin_loaded(plugin_dir)
-        return {
+        res = {
             "ok": True,
             "plugin": plugin_dir,
             "repo": repo,
@@ -247,11 +370,15 @@ def update_plugin(plugin_dir: str, ref: str, new_version: str | None) -> dict:
             "backup": backup_path,
             "verify": verify,
         }
+        if warnings:
+            res["securityWarnings"] = warnings[:10]
+        return res
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def update_git_repo(repo_name: str) -> dict:
+    """Fetch, security-scan changed files before merging, and fast-forward a standalone git repo."""
     registry = load_json(USER_REGISTRY_PATH)
     spec = next((s for s in registry.get("standalone_git_repos") or [] if s["name"] == repo_name), None)
     if not spec:
@@ -259,9 +386,43 @@ def update_git_repo(repo_name: str) -> dict:
     p = os.path.expanduser(spec["path"])
     branch = spec.get("branch", "main")
     before = subprocess.check_output(["git", "-C", p, "rev-parse", "--short", "HEAD"], text=True).strip()
-    subprocess.check_call(["git", "-C", p, "pull", "--ff-only", "origin", branch], stdout=subprocess.DEVNULL)
+    subprocess.check_call(["git", "-C", p, "fetch", "origin", branch], stdout=subprocess.DEVNULL)
+
+    changed_raw = subprocess.check_output(
+        ["git", "-C", p, "diff", "--name-only", "--diff-filter=ACMR", "HEAD..FETCH_HEAD"],
+        text=True,
+    ).strip()
+    changed_files = [line.strip() for line in changed_raw.splitlines() if line.strip()]
+
+    warnings: list[str] = []
+    if changed_files:
+        tmp = tempfile.mkdtemp(prefix=f"gitscan-{repo_name}-")
+        try:
+            for rel in changed_files:
+                blob = subprocess.check_output(["git", "-C", p, "show", f"FETCH_HEAD:{rel}"])
+                dest = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest, "wb") as fh:
+                    fh.write(blob)
+            redlines, warnings = scan_tree(tmp)
+            if redlines:
+                return {
+                    "ok": False,
+                    "repo": repo_name,
+                    "path": p,
+                    "before": before,
+                    "blockedBySecurityScan": redlines,
+                    "securityWarnings": warnings[:10],
+                }
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    subprocess.check_call(["git", "-C", p, "merge", "--ff-only", "FETCH_HEAD"], stdout=subprocess.DEVNULL)
     after = subprocess.check_output(["git", "-C", p, "rev-parse", "--short", "HEAD"], text=True).strip()
-    return {"ok": True, "repo": repo_name, "path": p, "before": before, "after": after}
+    res = {"ok": True, "repo": repo_name, "path": p, "before": before, "after": after, "scannedChangedFiles": len(changed_files)}
+    if warnings:
+        res["securityWarnings"] = warnings[:10]
+    return res
 
 
 def main() -> int:
