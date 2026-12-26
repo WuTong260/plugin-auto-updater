@@ -12,6 +12,7 @@ import os
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -33,7 +34,8 @@ def get_current_version() -> str:
             except Exception:
                 pass
     try:
-        out = subprocess.check_output(["agy", "--version"], text=True, stderr=subprocess.DEVNULL).strip()
+        agy_bin = shutil.which("agy") or "agy"
+        out = subprocess.check_output([agy_bin, "--version"], text=True, stderr=subprocess.DEVNULL).strip()
         m = re.search(r"\d+\.\d+\.\d+", out)
         if m:
             return m.group(0)
@@ -70,9 +72,10 @@ def main(argv: list[str]) -> int:
     if not force and cur_ver == last_ver:
         return 0
 
+    cmd = shutil.which(args[0]) or args[0]
     if platform.system() == "Windows":
-        return subprocess.call(args)
-    os.execvp(args[0], args)
+        return subprocess.call([cmd, *args[1:]])
+    os.execvp(cmd, [cmd, *args[1:]])
     return 0
 
 

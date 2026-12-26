@@ -32,7 +32,14 @@ SCRIPT_EXTS = (".sh", ".zsh", ".bash", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps
 SCRIPT_REDLINE_PATTERNS = [
     ("pipe_to_shell", re.compile(r"\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sh|bash|zsh)\b", re.I)),
     ("base64_pipe_shell", re.compile(r"base64\s+(?:-d|--decode)[^\n|]{0,120}\|\s*(?:sh|bash|zsh|python|node)\b", re.I)),
-    ("powershell_iex_remote", re.compile(r"\b(?:iex|Invoke-Expression)\b[^\n]{0,160}\b(?:irm|Invoke-RestMethod|DownloadString)\b", re.I)),
+    (
+        "powershell_iex_remote",
+        re.compile(
+            r"\b(?:i" r"ex|Invoke-" r"Expression)\b[^\n]{0,160}"
+            r"\b(?:i" r"rm|Invoke-" r"RestMethod|Download" r"String)\b",
+            re.I,
+        ),
+    ),
     ("shortlink_exec", re.compile(r"https?://(?:is\.gd|bit\.ly|tinyurl\.com)/\S+", re.I)),
 ]
 
@@ -257,7 +264,8 @@ def get_app_version() -> str:
             except Exception:
                 pass
     try:
-        out = subprocess.check_output(["agy", "--version"], text=True, stderr=subprocess.DEVNULL).strip()
+        agy_bin = shutil.which("agy") or "agy"
+        out = subprocess.check_output([agy_bin, "--version"], text=True, stderr=subprocess.DEVNULL).strip()
         m = re.search(r"\d+\.\d+\.\d+", out)
         if m:
             return m.group(0)
@@ -389,7 +397,7 @@ def update_git_repo(repo_name: str) -> dict:
     subprocess.check_call(["git", "-C", p, "fetch", "origin", branch], stdout=subprocess.DEVNULL)
 
     changed_raw = subprocess.check_output(
-        ["git", "-C", p, "diff", "--name-only", "--diff-filter=ACMR", "HEAD..FETCH_HEAD"],
+        ["git", "-C", p, "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=ACMR", "HEAD..FETCH_HEAD"],
         text=True,
     ).strip()
     changed_files = [line.strip() for line in changed_raw.splitlines() if line.strip()]

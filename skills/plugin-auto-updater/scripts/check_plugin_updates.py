@@ -16,6 +16,7 @@ import os
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -130,7 +131,8 @@ def get_app_version() -> str:
             except Exception:
                 pass
     try:
-        out = subprocess.check_output(["agy", "--version"], text=True, stderr=subprocess.DEVNULL).strip()
+        agy_bin = shutil.which("agy") or "agy"
+        out = subprocess.check_output([agy_bin, "--version"], text=True, stderr=subprocess.DEVNULL).strip()
         m = re.search(r"\d+\.\d+\.\d+", out)
         if m:
             return m.group(0)
